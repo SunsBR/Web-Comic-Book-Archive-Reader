@@ -9,6 +9,7 @@
 	var bookList = [];
 	var currentBookId = null;
 	var currentOffset = 1; // pages array is 1-indexed (index 0 is comic filename)
+	var BOOKMARK_MAX_AGE_DAYS = 90; // ~3 months
 
 	function isNaturalSizeEnabled() {
 		return $("#naturalSizeChk").is(":checked");
@@ -70,36 +71,54 @@ function buildImageUrl(comicName, pageName, forceBust) {
 	return url;
 }
 
-	function saveBookmark(comicName, pageNum) {
+	function setCookie(name, value, days) {
 		try {
-			localStorage.setItem("comic_last_book", comicName);
-			localStorage.setItem("comic_last_page", String(pageNum));
-			localStorage.setItem("comic_book_page_" + comicName, String(pageNum));
+			var maxAge = Math.floor(days * 24 * 60 * 60);
+			var expires = new Date(Date.now() + maxAge * 1000).toUTCString();
+			document.cookie =
+				encodeURIComponent(name) + "=" + encodeURIComponent(String(value)) +
+				"; max-age=" + maxAge +
+				"; expires=" + expires +
+				"; path=/" +
+				"; SameSite=Lax";
 		} catch (e) {}
+	}
+
+	function getCookie(name) {
+		try {
+			var target = encodeURIComponent(name) + "=";
+			var parts = document.cookie ? document.cookie.split("; ") : [];
+			for (var i = 0; i < parts.length; i++) {
+				if (parts[i].indexOf(target) === 0) {
+					return decodeURIComponent(parts[i].substring(target.length));
+				}
+			}
+		} catch (e) {}
+		return null;
+	}
+
+	function saveBookmark(comicName, pageNum) {
+		setCookie("comic_last_book", comicName, BOOKMARK_MAX_AGE_DAYS);
+		setCookie("comic_last_page", String(pageNum), BOOKMARK_MAX_AGE_DAYS);
+		setCookie("comic_book_page_" + comicName, String(pageNum), BOOKMARK_MAX_AGE_DAYS);
 		updateResumeBanner();
 	}
 
 	function getSavedPageForBook(comicName) {
-		try {
-			var p = parseInt(localStorage.getItem("comic_book_page_" + comicName), 10);
-			return (!isNaN(p) && p >= 1) ? p : 1;
-		} catch (e) {
-			return 1;
-		}
+		var p = parseInt(getCookie("comic_book_page_" + comicName), 10);
+		return (!isNaN(p) && p >= 1) ? p : 1;
 	}
 
 	function updateResumeBanner() {
-		try {
-			var lastBook = localStorage.getItem("comic_last_book");
-			var lastPage = parseInt(localStorage.getItem("comic_last_page"), 10);
-			if (lastBook && !isNaN(lastPage) && lastPage >= 1) {
-				$("#resumeLink")
-					.text("Resume: " + lastBook + " (Page " + lastPage + ")")
-					.attr("data-book", lastBook)
-					.attr("data-page", lastPage)
-					.show();
-			}
-		} catch (e) {}
+		var lastBook = getCookie("comic_last_book");
+		var lastPage = parseInt(getCookie("comic_last_page"), 10);
+		if (lastBook && !isNaN(lastPage) && lastPage >= 1) {
+			$("#resumeLink")
+				.text("Resume: " + lastBook + " (Page " + lastPage + ")")
+				.attr("data-book", lastBook)
+				.attr("data-page", lastPage)
+				.show();
+		}
 	}
 
 	function escapeHtml(str) {
@@ -560,7 +579,7 @@ $("#jpegQualityInput").on("change", function() {
 	<label><input type="checkbox" id="convertWebpJpgChk"> WebP &rarr; JPEG</label>
 	<label>Quality: <input type="number" id="jpegQualityInput" value="60" min="10" max="95" step="5" style="width: 48px;">%</label>
 	<label><input type="checkbox" id="recompressAllChk"> Low-bitrate all pages</label>
-	<label><input type="checkbox" id="limitPagesChk"> Limit pages per view:</label>
+	<label><input type="checkbox" id="limitPagesChk" checked> Limit pages per view:</label>
 	<select id="pageLimitSelect">
 		<option value="1000">1000</option>
 		<option value="100">100</option>
@@ -579,3 +598,4 @@ $("#jpegQualityInput").on("change", function() {
 <div id="pages"></div>
 </body>
 </html>
+

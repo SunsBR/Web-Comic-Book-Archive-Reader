@@ -1,0 +1,666 @@
+<html>
+<head>
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta charset="utf-8">
+	<title>Web Comic Book Archive Reader</title>
+	<script type="text/javascript" src="https://ajax.googleapis.com/ajax/libs/jquery/1.7.1/jquery.min.js"></script>
+	<script type="text/javascript">
+	var comics = {};
+	var bookList = [];
+	var currentFolder = null;
+	var currentBookId = null;
+	var currentOffset = 1; // pages array is 1-indexed (index 0 is comic relative path)
+	var BOOKMARK_MAX_AGE_DAYS = 90; // ~3 months
+
+	function isNaturalSizeEnabled() {
+		return $("#naturalSizeChk").is(":checked");
+	}
+
+	function isPageLimitEnabled() {
+		return $("#limitPagesChk").is(":checked");
+	}
+
+	function isSeamlessModeEnabled() {
+		return $("#seamlessChk").is(":checked");
+	}
+
+	function isConvertWebpPngEnabled() {
+		return $("#convertWebpPngChk").is(":checked");
+	}
+
+	function isConvertWebpJpgEnabled() {
+		return $("#convertWebpJpgChk").is(":checked");
+	}
+
+	function isRecompressAllEnabled() {
+		return $("#recompressAllChk").is(":checked");
+	}
+
+	function getJpegQuality() {
+		var q = parseInt($("#jpegQualityInput").val(), 10);
+		if (isNaN(q) || q < 10) q = 60;
+		else if (q > 95) q = 95;
+		return q;
+	}
+
+	function getPageLimit() {
+		return parseInt($("#pageLimitSelect").val(), 10) || 20;
+	}
+
+	function getDisplayName(comicPath) {
+		var parts = String(comicPath).split("/");
+		var file = parts[parts.length - 1];
+		return file.replace(/\.(cbz|cbr)$/i, "");
+	}
+
+	function buildImageUrl(comicName, pageName, forceBust) {
+		var url = "ComicService.php?action=image&comic=" + encodeURIComponent(comicName) + "&page=" + encodeURIComponent(pageName);
+		var isWebp = /\.webp$/i.test(pageName);
+
+		if (isConvertWebpJpgEnabled()) {
+			var q = getJpegQuality();
+			if (isWebp) {
+				url += "&convert_webp=jpg&quality=" + q;
+			} else if (isRecompressAllEnabled()) {
+				url += "&convert_webp=jpg&recompress_all=1&quality=" + q;
+			}
+		} else if (isWebp && isConvertWebpPngEnabled()) {
+			url += "&convert_webp=png";
+		}
+
+		if (forceBust) {
+			url += "&_r=" + (new Date().getTime());
+		}
+		return url;
+	}
+
+	function setCookie(name, value, days) {
+		try {
+			var maxAge = Math.floor(days * 24 * 60 * 60);
+			var expires = new Date(Date.now() + maxAge * 1000).toUTCString();
+			document.cookie =
+				encodeURIComponent(name) + "=" + encodeURIComponent(String(value)) +
+				"; max-age=" + maxAge +
+				"; expires=" + expires +
+				"; path=/" +
+				"; SameSite=Lax";
+		} catch (e) {}
+	}
+
+	function getCookie(name) {
+		try {
+			var target = encodeURIComponent(name) + "=";
+			var parts = document.cookie ? document.cookie.split("; ") : [];
+			for (var i = 0; i < parts.length; i++) {
+				if (parts[i].indexOf(target) === 0) {
+					return decodeURIComponent(parts[i].substring(target.length));
+				}
+			}
+		} catch (e) {}
+		return null;
+	}
+
+	function bookCookieKey(comicPath) {
+		return "comic_book_page_" + encodeURIComponent(comicPath);
+	}
+
+	function saveBookmark(comicPath, pageNum) {
+		setCookie("comic_last_book", comicPath, BOOKMARK_MAX_AGE_DAYS);
+		setCookie("comic_last_page", String(pageNum), BOOKMARK_MAX_AGE_DAYS);
+		setCookie(bookCookieKey(comicPath), String(pageNum), BOOKMARK_MAX_AGE_DAYS);
+		updateResumeBanner();
+	}
+
+	function getSavedPageForBook(comicPath) {
+		var p = parseInt(getCookie(bookCookieKey(comicPath)), 10);
+		return (!isNaN(p) && p >= 1) ? p : 1;
+	}
+
+	function updateResumeBanner() {
+		var lastBook = getCookie("comic_last_book");
+		var lastPage = parseInt(getCookie("comic_last_page"), 10);
+		if (lastBook && !isNaN(lastPage) && lastPage >= 1) {
+			$("#resumeLink")
+				.text("Resume: " + getDisplayName(lastBook) + " (Page " + lastPage + ")")
+				.attr("data-book", lastBook)
+				.attr("data-page", lastPage)
+				.show();
+		}
+	}
+
+	function escapeHtml(str) {
+		return String(str)
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;")
+			.replace(/"/g, "&quot;");
+	}
+
+	function escapeAttr(str) {
+		return String(str)
+			.replace(/&/g, "&amp;")
+			.replace(/"/g, "&quot;")
+			.replace(/'/g, "&#39;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;");
+	}
+
+	function applyImageSizeMode() {
+		if (isNaturalSizeEnabled()) {
+			$("#pages img").css({ "width": "auto", "max-width": "none", "height": "auto" });
+		} else {
+			$("#pages img").css({ "width": "100%", "max-width": "100%", "height": "auto" });
+		}
+	}
+
+	function applySeamlessMode() {
+		if (isSeamlessModeEnabled()) {
+			$("#pages .page-num").hide();
+			$("#pages .page-item").css("margin", "0");
+		} else {
+			$("#pages .page-num").show();
+			$("#pages .page-item").css("margin", "10px 0");
+		}
+	}
+
+	function refreshBookCovers(forceBust) {
+		for (var bookId in comics) {
+			if (comics.hasOwnProperty(bookId) && comics[bookId] && comics[bookId].length > 1) {
+				var coverPage = comics[bookId][1];
+				$("#book" + bookId + " img").attr("src", buildImageUrl(comics[bookId][0], coverPage, forceBust));
+			}
+		}
+	}
+
+	function showFoldersView() {
+		currentBookId = null;
+		$("#pages").hide().empty();
+		$("#books").hide();
+		$("#folders").show();
+	}
+
+	function loadFolders() {
+		$("#folders").html(
+			"<div class=\"book-card folder-intro\">" +
+			"<h1>Comics</h1>" +
+			"Pick a folder to browse its archives." +
+			"</div>"
+		).show();
+
+		$.ajax({
+			url: "ComicService.php",
+			dataType: "json",
+			data: { action: "folders" }
+		}).done(function(folders) {
+			if (!folders || folders.length === 0) {
+				$("#folders").append("<div class=\"book-card\">No comic folders found.</div>");
+				return;
+			}
+			for (var i = 0; i < folders.length; i++) {
+				var f = folders[i];
+				$("#folders").append(
+					"<div class=\"book-card folder-card\" data-folder=\"" + escapeAttr(f.path) + "\">" +
+					"<div class=\"folder-icon\">&#128193;</div>" +
+					"<div class=\"folder-name\">" + escapeHtml(f.name) + "</div>" +
+					"<div class=\"folder-count\">" + f.count + (f.count === 1 ? " book" : " books") + "</div>" +
+					"</div>"
+				);
+			}
+		});
+	}
+
+	function loadBooksForFolder(folderPath, folderLabel) {
+		currentFolder = folderPath;
+		currentBookId = null;
+		comics = {};
+		bookList = [];
+
+		$("#folders").hide();
+		$("#pages").hide().empty();
+		$("#books").html(
+			"<div class=\"book-card back-card\" id=\"backToFoldersCard\">" +
+			"<div class=\"folder-icon\">&larr;</div>" +
+			"<div class=\"folder-name\">Back to Folders</div>" +
+			"<div class=\"folder-count\">" + escapeHtml(folderLabel || folderPath) + "</div>" +
+			"</div>"
+		).show();
+
+		$.ajax({
+			url: "ComicService.php",
+			dataType: "json",
+			data: { action: "books", folder: folderPath }
+		}).done(function(books) {
+			bookList = books;
+			for (var i = 0; i < books.length; i++) {
+				$("#books").append("<div id=\"book" + i + "\" class=\"book-card\"></div>");
+				(function(booknum, comicPath) {
+					$.ajax({
+						url: "ComicService.php",
+						dataType: "json",
+						data: { action: "toc", comic: comicPath }
+					}).done(function(pages) {
+						comics[booknum] = pages;
+						comics[booknum].unshift(comicPath);
+						var coverUrl = (pages.length > 1) ? buildImageUrl(comicPath, pages[1]) : "";
+						var dlUrl = "ComicService.php?action=download&comic=" + encodeURIComponent(comicPath);
+						var titleText = getDisplayName(comicPath);
+						var savedPg = getSavedPageForBook(comicPath);
+						var resumeTag = (savedPg > 1)
+							? (" <a href=\"#\" class=\"book-resume\" data-id=\"" + booknum + "\" data-page=\"" + savedPg + "\">[p." + savedPg + "]</a>")
+							: "";
+						$("#book" + booknum).html(
+							"<img id=\"" + booknum + "\" src=\"" + escapeAttr(coverUrl) + "\">" +
+							"<div class=\"title\"><a href=\"" + escapeAttr(dlUrl) + "\">" + escapeHtml(titleText) + "</a>" + resumeTag + "</div>"
+						);
+					});
+				})(i, books[i]);
+			}
+		});
+	}
+
+	function buildJumpOptions(totalPages, startIdx, endIdx) {
+		var opts = [];
+		var limit = isPageLimitEnabled() ? getPageLimit() : 25;
+		if (limit < 1) limit = 20;
+
+		if (isPageLimitEnabled()) {
+			for (var p = 1; p <= totalPages; p += limit) {
+				var chunkEnd = Math.min(totalPages, p + limit - 1);
+				var selected = (startIdx >= p && startIdx <= chunkEnd) ? " selected=\"selected\"" : "";
+				opts.push("<option value=\"" + p + "\"" + selected + ">Pages " + p + "–" + chunkEnd + " / " + totalPages + "</option>");
+			}
+		} else {
+			var step = totalPages > 400 ? 25 : (totalPages > 150 ? 10 : 5);
+			for (var i = 1; i <= totalPages; i += step) {
+				var sel = (Math.abs(startIdx - i) < step) ? " selected=\"selected\"" : "";
+				opts.push("<option value=\"" + i + "\"" + sel + ">Page " + i + " / " + totalPages + "</option>");
+			}
+			if ((totalPages - 1) % step !== 0) {
+				opts.push("<option value=\"" + totalPages + "\">Page " + totalPages + " / " + totalPages + "</option>");
+			}
+		}
+		return opts.join("");
+	}
+
+	function buildNavBar(comicPath, totalPages, startIdx, endIdx) {
+		var nav = [];
+		nav.push("<div class=\"nav-bar\">");
+		nav.push("<div class=\"nav-line\"><a href=\"#\" class=\"back-to-books\">Back to Books</a> | <a href=\"#\" class=\"back-to-folders\">Back to Folders</a></div>");
+		nav.push("<div class=\"nav-line nav-title\">" + escapeHtml(getDisplayName(comicPath)) + "</div>");
+
+		if (totalPages > 0) {
+			nav.push("<div class=\"nav-line nav-jump-row\">");
+			nav.push("<label>Jump to: <select class=\"page-jump\">" + buildJumpOptions(totalPages, startIdx, endIdx) + "</select></label>");
+			nav.push("</div>");
+		}
+
+		if (isPageLimitEnabled() && totalPages > 0) {
+			var limit = getPageLimit();
+			var prevStart = Math.max(1, startIdx - limit);
+			var nextStart = endIdx + 1;
+
+			nav.push("<div class=\"nav-line nav-pager\">");
+			if (startIdx > 1) nav.push("<a href=\"#\" class=\"page-prev\" data-start=\"" + prevStart + "\">[Prev]</a>");
+			else nav.push("<span class=\"nav-placeholder\"></span>");
+
+			nav.push("<span class=\"nav-status\">Showing pages " + startIdx + "-" + endIdx + " of " + totalPages + "</span>");
+
+			if (nextStart <= totalPages) nav.push("<a href=\"#\" class=\"page-next\" data-start=\"" + nextStart + "\">[Next]</a>");
+			else nav.push("<span class=\"nav-placeholder\"></span>");
+			nav.push("</div>");
+		}
+
+		nav.push("</div>");
+		return nav.join("");
+	}
+
+	function renderPages(bookId, startPageIdx, forceBust) {
+		var pages = comics[bookId];
+		if (!pages || pages.length < 2) return;
+
+		var comicPath = pages[0];
+		var totalPages = pages.length - 1;
+		var startIdx = startPageIdx || 1;
+		if (startIdx < 1) startIdx = 1;
+		if (startIdx > totalPages) startIdx = totalPages;
+
+		var renderStart = 1;
+		var endIdx = totalPages;
+		if (isPageLimitEnabled()) {
+			renderStart = startIdx;
+			endIdx = Math.min(totalPages, startIdx + getPageLimit() - 1);
+		}
+
+		currentBookId = bookId;
+		currentOffset = startIdx;
+		saveBookmark(comicPath, startIdx);
+
+		var html = [];
+		var navHtml = buildNavBar(comicPath, totalPages, startIdx, endIdx);
+		html.push(navHtml);
+
+		for (var i = renderStart; i <= endIdx; i++) {
+			var imgUrl = buildImageUrl(comicPath, pages[i], forceBust);
+			html.push("<div id=\"page-" + i + "\" class=\"page-item\">");
+			html.push("<div class=\"page-num\">Page " + i + " / " + totalPages + "</div>");
+			html.push("<img src=\"" + escapeAttr(imgUrl) + "\">");
+			html.push("</div>");
+		}
+
+		html.push(navHtml);
+		$("#pages").html(html.join("")).show();
+		applyImageSizeMode();
+		applySeamlessMode();
+
+		if (!isPageLimitEnabled() && startIdx > 1 && $("#page-" + startIdx).length) {
+			window.scrollTo(0, $("#page-" + startIdx).offset().top);
+		} else {
+			window.scrollTo(0, 0);
+		}
+	}
+
+	function openBookByPath(comicPath, targetPage) {
+		// Find if already loaded in current folder
+		for (var i = 0; i < bookList.length; i++) {
+			if (bookList[i] === comicPath) {
+				var bookId = String(i);
+				if (comics[bookId] && comics[bookId].length > 1) {
+					$("#folders").hide();
+					$("#books").hide();
+					renderPages(bookId, targetPage || 1);
+					return;
+				}
+			}
+		}
+		// Otherwise load directly via TOC
+		$.ajax({
+			url: "ComicService.php",
+			dataType: "json",
+			data: { action: "toc", comic: comicPath }
+		}).done(function(pages) {
+			var tempId = "resume";
+			comics[tempId] = pages;
+			comics[tempId].unshift(comicPath);
+			$("#folders").hide();
+			$("#books").hide();
+			renderPages(tempId, targetPage || 1);
+		});
+	}
+
+	$(function() {
+		updateResumeBanner();
+		loadFolders();
+
+		$("#folders").on("click", ".folder-card", function() {
+			var folderPath = $(this).attr("data-folder");
+			var folderLabel = $(this).find(".folder-name").text();
+			loadBooksForFolder(folderPath, folderLabel);
+		});
+
+		$("#books").on("click", "#backToFoldersCard", function(e) {
+			e.preventDefault();
+			showFoldersView();
+		});
+
+		$("#pages").on("click", ".back-to-books", function(e) {
+			e.preventDefault();
+			$("#pages").hide().empty();
+			if (currentFolder !== null && bookList.length > 0) {
+				$("#books").show();
+			} else {
+				showFoldersView();
+			}
+		});
+
+		$("#pages").on("click", ".back-to-folders", function(e) {
+			e.preventDefault();
+			showFoldersView();
+		});
+
+		$("#resumeLink").on("click", function(e) {
+			e.preventDefault();
+			var bPath = $(this).attr("data-book");
+			var bPage = parseInt($(this).attr("data-page"), 10) || 1;
+			openBookByPath(bPath, bPage);
+		});
+
+		$("#books").on("click", "img", function() {
+			var bookId = $(this).attr("id");
+			var savedPg = (comics[bookId] && comics[bookId][0]) ? getSavedPageForBook(comics[bookId][0]) : 1;
+			$("#books").hide();
+			renderPages(bookId, savedPg);
+		});
+
+		$("#books").on("click", ".book-resume", function(e) {
+			e.preventDefault();
+			var bookId = $(this).attr("data-id");
+			var savedPg = parseInt($(this).attr("data-page"), 10) || 1;
+			$("#books").hide();
+			renderPages(bookId, savedPg);
+		});
+
+		$("#pages").on("click", ".page-prev, .page-next", function(e) {
+			e.preventDefault();
+			var nextStart = parseInt($(this).attr("data-start"), 10);
+			if (currentBookId !== null && !isNaN(nextStart)) {
+				renderPages(currentBookId, nextStart);
+			}
+		});
+
+		$("#pages").on("change", ".page-jump", function() {
+			var targetPage = parseInt($(this).val(), 10);
+			if (currentBookId !== null && !isNaN(targetPage)) {
+				renderPages(currentBookId, targetPage);
+			}
+		});
+
+		$("#naturalSizeChk").on("change", function() {
+			if (currentBookId !== null) applyImageSizeMode();
+		});
+
+		$("#seamlessChk").on("change", function() {
+			if (currentBookId !== null) applySeamlessMode();
+		});
+
+		$("#convertWebpPngChk").on("change", function() {
+			if ($(this).is(":checked")) $("#convertWebpJpgChk").prop("checked", false);
+			refreshBookCovers(true);
+			if (currentBookId !== null) renderPages(currentBookId, currentOffset, true);
+		});
+
+		$("#convertWebpJpgChk").on("change", function() {
+			if ($(this).is(":checked")) $("#convertWebpPngChk").prop("checked", false);
+			refreshBookCovers(true);
+			if (currentBookId !== null) renderPages(currentBookId, currentOffset, true);
+		});
+
+		$("#recompressAllChk").on("change", function() {
+			if ($(this).is(":checked") && !isConvertWebpJpgEnabled()) {
+				$("#convertWebpJpgChk").prop("checked", true);
+				$("#convertWebpPngChk").prop("checked", false);
+			}
+			refreshBookCovers(true);
+			if (currentBookId !== null) renderPages(currentBookId, currentOffset, true);
+		});
+
+		$("#jpegQualityInput").on("change", function() {
+			if (isConvertWebpJpgEnabled()) {
+				refreshBookCovers(true);
+				if (currentBookId !== null) renderPages(currentBookId, currentOffset, true);
+			}
+		});
+
+		$("#limitPagesChk, #pageLimitSelect").on("change", function() {
+			if (currentBookId !== null) renderPages(currentBookId, currentOffset);
+		});
+	});
+	</script>
+	<style type="text/css">
+		html, body {
+			min-height: 100%;
+			padding: 0;
+			margin: 0;
+			background-color: #eee;
+			font-family: sans-serif;
+		}
+		#controls {
+			background-color: #dce4f2;
+			border-bottom: 1px solid #4577d4;
+			padding: 8px 10px;
+			font-size: 14px;
+		}
+		#controls label {
+			margin-right: 12px;
+			display: inline-block;
+			margin-bottom: 4px;
+		}
+		#resumeLink {
+			display: none;
+			font-weight: bold;
+			color: #133c8b;
+			margin-right: 14px;
+		}
+		#folders, #books {
+			padding: 6px;
+			overflow: hidden;
+		}
+		#folders .book-card, #books .book-card {
+			float: left;
+			position: relative;
+			width: 160px;
+			height: 245px;
+			border: 1px solid #4577d4;
+			border-radius: 3px;
+			background-color: #6b90d4;
+			margin: 5px;
+			padding: 6px;
+			box-sizing: border-box;
+			text-align: center;
+		}
+		#folders .folder-card, #books .back-card {
+			cursor: pointer;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			align-items: center;
+		}
+		.folder-icon {
+			font-size: 48px;
+			margin-bottom: 10px;
+		}
+		.folder-name {
+			font-weight: bold;
+			font-size: 14px;
+			word-break: break-word;
+			margin-bottom: 6px;
+		}
+		.folder-count {
+			font-size: 12px;
+			color: #111;
+			word-break: break-word;
+			overflow: hidden;
+			max-height: 48px;
+		}
+		#folders .book-card:hover, #books .book-card:hover {
+			border-color: #4577d4;
+			background-color: #9bf094;
+		}
+		#books img {
+			cursor: pointer;
+			max-width: 100%;
+			max-height: 185px;
+			width: auto;
+			height: auto;
+		}
+		#books div.title {
+			position: absolute;
+			left: 4px;
+			right: 4px;
+			bottom: 4px;
+			height: 40px;
+			overflow: hidden;
+			font-size: 12px;
+			line-height: 1.2;
+		}
+		#books div.title a {
+			text-decoration: none;
+			color: #000;
+			cursor: pointer;
+		}
+		#books div.title a.book-resume {
+			font-weight: bold;
+			color: #0b2459;
+		}
+		#pages {
+			width: 100%;
+		}
+		#pages .page-item {
+			text-align: center;
+			margin: 10px 0;
+		}
+		#pages .page-num {
+			font-size: 12px;
+			color: #333;
+			margin-bottom: 4px;
+		}
+		#pages img {
+			width: 100%;
+			height: auto;
+			display: block;
+			margin: 0 auto;
+		}
+		#pages .nav-bar {
+			text-align: center;
+			padding: 10px;
+			font-size: 14px;
+		}
+		#pages .nav-line {
+			margin: 4px 0;
+			overflow: hidden;
+		}
+		#pages .nav-title {
+			font-weight: bold;
+			word-break: break-word;
+		}
+		#pages .nav-jump-row {
+			margin: 6px 0;
+		}
+		#pages .nav-pager {
+			position: relative;
+			min-height: 20px;
+		}
+		#pages .page-prev {
+			float: left;
+		}
+		#pages .page-next {
+			float: right;
+		}
+		#pages .nav-status {
+			display: inline-block;
+		}
+	</style>
+</head>
+<body>
+<div id="controls">
+	<a href="#" id="resumeLink"></a>
+	<label><input type="checkbox" id="naturalSizeChk"> Natural image size (default: 100% width)</label>
+	<label><input type="checkbox" id="seamlessChk"> Hide page numbers (seamless vertical strip)</label>
+	<label><input type="checkbox" id="convertWebpPngChk"> WebP &rarr; PNG</label>
+	<label><input type="checkbox" id="convertWebpJpgChk"> WebP &rarr; JPEG</label>
+	<label>Quality: <input type="number" id="jpegQualityInput" value="60" min="10" max="95" step="5" style="width: 48px;">%</label>
+	<label><input type="checkbox" id="recompressAllChk"> Low-bitrate all pages</label>
+	<label><input type="checkbox" id="limitPagesChk" checked> Limit pages per view:</label>
+	<select id="pageLimitSelect">
+		<option value="1000">1000</option>
+		<option value="100">100</option>
+		<option value="50">50</option>
+		<option value="20" selected="selected">20</option>
+		<option value="10">10</option>
+		<option value="5">5</option>
+	</select>
+</div>
+<div id="folders"></div>
+<div id="books" style="display:none;"></div>
+<div id="pages"></div>
+</body>
+</html>

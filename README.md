@@ -18,7 +18,7 @@ Copy cbz files into the same directory. Then browse to it with your web browser.
   - seamless vertical image gap
   
 ### Added ###
-  - autodetection of CBR CBZ CB7 (7zip)
+  - autodetection of CBZ CBR CB7 (dont relly on extension, a rar as CBZ will work)
   - Navigation , prev, next, jump to
   - Save last page read and resume back
   
@@ -28,3 +28,9 @@ Copy cbz files into the same directory. Then browse to it with your web browser.
   - 7zr
   - unrar (from original rar website)
   - cjpeg (to convert to jpeg) Backup(PHP GD)
+
+
+### Versions ###
+  - www separate html+php
+  - standalone-php One PHP file serve the html and cbz files
+  - www-subdir - two files, but will search cbz in subfolders
